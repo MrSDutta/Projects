@@ -1,0 +1,441 @@
+{
+  "name": "The Closed-Won Gate Keeper",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.dealId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "properties",
+              "value": "dealname,amount,closedate,service_tier,estimated_start_date,csm_owner,exclusions_note,hubspot_owner_id"
+            },
+            {
+              "name": "associations",
+              "value": "contacts"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        336,
+        208
+      ],
+      "id": "b8203fa2-0b0f-4db8-9d5a-500f220d8549",
+      "name": "Fetch Deal",
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "GslciEMIm9jzwERZ",
+          "name": "HubSpot Service Key account (ai.souvik.test)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const deal = $input.first().json;\nconst props = deal.properties || {};\n\nconst required = {\n  amount: \"Contract Value\",\n  closedate: \"Signed Date\",\n  service_tier: \"Service Tier\",\n  estimated_start_date: \"Estimated Start Date\",\n  csm_owner: \"CSM Owner\",\n  exclusions_note: \"Exclusions Note\"\n};\n\nconst missingFields = [];\nfor (const [key, label] of Object.entries(required)) {\n  const v = props[key];\n  if (v === null || v === undefined || String(v).trim() === \"\") {\n    missingFields.push(label);\n  }\n}\n\nconst contactAssoc = deal.associations?.contacts?.results?.[0]?.id || null;\nif (!contactAssoc) {\n  missingFields.push(\"Primary Contact Email\");\n}\n\nconst isValid = missingFields.length === 0;\nconst checklist = missingFields.map(f => `• ☐ ${f}`).join(\"\\n\");\nconst checkedAt = new Date().toISOString();\nconst dealId = String(deal.id);\nconst dealName = props.dealname || `Deal ${deal.id}`;\n\nreturn [{\n  json: {\n    // Original fields used by downstream nodes\n    dealId,\n    dealName,\n    ownerId: props.hubspot_owner_id || null,\n    isValid,\n    missingFields,\n    missingSummary: missingFields.join(\", \"),\n    checkedAt,\n\n    // Exact keys expected by Code in JavaScript1 -> Google Sheets\n    \"Checked At\": checkedAt,\n    \"Deal ID\": dealId,\n    \"Deal Name\": dealName,\n    \"Contract Value\": props.amount ?? \"\",\n    \"Signed Date\": props.closedate ?? \"\",\n    \"Primary Contact Email\": contactAssoc ? `Contact ID: ${contactAssoc}` : \"\",\n    \"Service Tier\": props.service_tier ?? \"\",\n    \"Estimated Start Date\": props.estimated_start_date ?? \"\",\n    \"CSM Owner\": props.csm_owner ?? \"\",\n    \"Exclusions Note\": props.exclusions_note ?? \"\",\n    \"AE Owner ID\": props.hubspot_owner_id || \"\",\n\n    slackMessage: isValid\n      ? `✅ *Closed-Won Handoff Ready:* ${dealName} (ID: ${dealId}) | Amount: ${props.amount} | CSM: ${props.csm_owner}`\n      : `⚠️ *Reverted to Pending Handoff:* ${dealName} (ID: ${dealId})\\nMissing fields:\\n${checklist}`\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        208
+      ],
+      "id": "9ba87429-62c6-4c10-bcc7-c80168628549",
+      "name": "Validate 7 Fields"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "b54efc0c-4db3-4795-ac70-aeb8a1792492",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "name": "filter.operator.true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        784,
+        208
+      ],
+      "id": "04d47d20-6930-48ef-b0e3-9dc583e45dc6",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nconst CLOSED_WON_STAGE = \"closedwon\";\nconst PENDING_HANDOFF_STAGE = \"4905437945\"; // Pending Handoff stage ID\n\nfor (const item of items) {\n  const rawBody = item.json.body ?? item.json;\n  const events = Array.isArray(rawBody) ? rawBody : [rawBody];\n\n  for (const ev of events) {\n    if (!ev || typeof ev !== \"object\") continue;\n\n    const subscriptionType = ev.subscriptionType || \"\";\n    const propertyName = ev.propertyName || \"\";\n    const propertyValue = ev.propertyValue || \"\";\n    const changeSource = ev.changeSource || \"\";\n\n    const isClosedWonDealStage =\n      subscriptionType === \"deal.propertyChange\" &&\n      propertyName === \"dealstage\" &&\n      propertyValue === CLOSED_WON_STAGE;\n\n    const isSelfRevert =\n      propertyValue === PENDING_HANDOFF_STAGE &&\n      changeSource !== \"CRM_UI\";\n\n    if (!isClosedWonDealStage || isSelfRevert) {\n      continue;\n    }\n\n    results.push({\n      json: {\n        eventId: ev.eventId,\n        portalId: ev.portalId,\n        dealId: String(ev.objectId),\n        propertyValue,\n        changeSource,\n        occurredAt: ev.occurredAt || null\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
+        208
+      ],
+      "id": "5ae8a748-faaa-459f-b521-8d4c8fd893de",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "6450ed54-ae9a-4127-a031-d530bd4a6080",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        -112,
+        208
+      ],
+      "id": "d73b1525-24d5-432b-afee-4ea8cfe3c751",
+      "name": "Webhook",
+      "webhookId": "5e670cb8-dff0-4531-af1f-283a0db40720"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0D1GDQ5124",
+          "mode": "list",
+          "cachedResultName": "project_101"
+        },
+        "text": "={{ $('Validate 7 Fields').item.json.slackMessage }}",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1232,
+        208
+      ],
+      "id": "b4ec13e5-8167-445f-9cd2-bba123348fd0",
+      "name": "Send a message",
+      "webhookId": "6bb9b7e5-c445-4fd8-8ecc-d4923bdeb041",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "dJOYGZPbSydenqlH",
+          "name": "Slack account (ai.souvik.test)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "appToken",
+        "resource": "deal",
+        "operation": "update",
+        "dealId": {
+          "__rl": true,
+          "value": "={{ $json.dealId }}",
+          "mode": "id"
+        },
+        "updateFields": {
+          "stage": "4905437945"
+        }
+      },
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.3,
+      "position": [
+        1008,
+        288
+      ],
+      "id": "f3b610c6-669d-4ddd-97aa-fc94f434aa5f",
+      "name": "Update a deal",
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "GslciEMIm9jzwERZ",
+          "name": "HubSpot Service Key account (ai.souvik.test)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1WoueL1UvfpiYFNA_GvHj0sfysA1Ms2shYojDvxGD5NY",
+          "mode": "list",
+          "cachedResultName": "Handoff Tabs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1WoueL1UvfpiYFNA_GvHj0sfysA1Ms2shYojDvxGD5NY/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Handoff Queue",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1WoueL1UvfpiYFNA_GvHj0sfysA1Ms2shYojDvxGD5NY/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Checked At": "={{ $json['Checked At'] }}",
+            "Contract Value": "={{ $json['Contract Value'] }}",
+            "Deal Name": "={{ $json['Deal Name'] }}",
+            "Service Tier": "={{ $json['Service Tier'] }}",
+            "Estimated Start Date": "={{ $json['Estimated Start Date'] }}",
+            "CSM Owner": "={{ $json['CSM Owner'] }}",
+            "Missing Fields": "={{ $json['Missing Fields'] }}",
+            "Handoff Status": "={{ $json['Handoff Status'] }}",
+            "Validation Result": "={{ $json['Validation Result'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Checked At",
+              "displayName": "Checked At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Deal Name",
+              "displayName": "Deal Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Contract Value",
+              "displayName": "Contract Value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Service Tier",
+              "displayName": "Service Tier",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Estimated Start Date",
+              "displayName": "Estimated Start Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CSM Owner",
+              "displayName": "CSM Owner",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Handoff Status",
+              "displayName": "Handoff Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Validation Result",
+              "displayName": "Validation Result",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Missing Fields",
+              "displayName": "Missing Fields",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1680,
+        208
+      ],
+      "id": "d169e603-3b22-447c-8ced-8ec75297e5d9",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "w1agRVRJpSq02sqJ",
+          "name": "Google Sheets Account (ai.souvik.test)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Validate 7 Fields').item.json;\n\nreturn [{\n  json: {\n    \"Checked At\": v[\"Checked At\"] || new Date().toISOString(),\n    \"Deal Name\": v[\"Deal Name\"] || v.dealName || \"\",\n    \"Contract Value\": v[\"Contract Value\"] || \"\",\n    \"Service Tier\": v[\"Service Tier\"] || \"\",\n    \"Estimated Start Date\": v[\"Estimated Start Date\"] || \"\",\n    \"CSM Owner\": v[\"CSM Owner\"] || \"\",\n    \"Handoff Status\": v.isValid ? \"Queued\" : \"Blocked\",\n    \"Validation Result\": v.isValid ? \"APPROVED\" : \"REJECTED\",\n    \"Missing Fields\": v.missingSummary || \"\",\n\n    slackMessage: v.slackMessage\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        208
+      ],
+      "id": "76424297-e1ef-4223-bfa2-c83d2c381948",
+      "name": "Structurize"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Fetch Deal": {
+      "main": [
+        [
+          {
+            "node": "Validate 7 Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate 7 Fields": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update a deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Fetch Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message": {
+      "main": [
+        [
+          {
+            "node": "Structurize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update a deal": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structurize": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a83f6338-534f-47e1-a322-95238ccf3df7",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3ac5d4d0c64c2992fa60b32f46a9a771d0d3bf1ed6f72417b3255503be45989c"
+  },
+  "nodeGroups": [],
+  "id": "cb0c8UMJRrWttmDM",
+  "tags": []
+}

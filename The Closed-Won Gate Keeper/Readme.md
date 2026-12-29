@@ -11,7 +11,7 @@ Sales teams often mark deals **Closed-Won** before delivery has what it needs—
 * **Live audit trail:** Every execution logs to Google Sheets (`Handoff Queue`) as either `Queued` / `APPROVED` or `Blocked` / `REJECTED`.
 
 ## Demo
-* **Loom Walkthrough:** *[Paste your Loom link here]*
+* **Walkthrough:** *(https://youtu.be/95WHHt3siAQ)*
 
 ## Tools Used
 * **CRM:** HubSpot (Deal stage webhook + CRM API v3)
